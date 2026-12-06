@@ -94,6 +94,11 @@ const videoObs = new IntersectionObserver(entries => {
   }
 }, { rootMargin: '200px' });
 
+/* ---------- prioridad: el visor primero ---------- */
+// mientras el visor está abierto, las descargas de fondo (más páginas, medir duraciones) esperan
+const viewerOpen = () => !document.getElementById('viewer').hidden;
+async function waitViewer(signal) { while (viewerOpen() && !signal?.aborted) await new Promise(r => setTimeout(r, 400)); }
+
 /* ---------- duración de vídeos ---------- */
 // La API no da la duración; se lee de la cabecera del vídeo (pocos KB) y se guarda.
 const durCache = new Map();
@@ -123,7 +128,7 @@ function probeDuration(it, signal) {
 async function probeAll(items, signal, conc = 8) {
   const q = items.filter(it => it.type === 'video' && !durCache.has(it.id));
   await Promise.all(Array.from({ length: Math.min(conc, q.length) }, async () => {
-    while (q.length && !signal?.aborted) await probeDuration(q.shift(), signal);
+    while (q.length && !signal?.aborted) { await waitViewer(signal); await probeDuration(q.shift(), signal); }
   }));
 }
 const DUR_RANGES = { short: [0, 5.5], mid: [5.5, 10.5], long: [10.5, Infinity], vlong: [20.5, Infinity], xlong: [45, Infinity] };
@@ -197,6 +202,7 @@ class Feed {
     const keepGoing = () => this.hunting() ? scanned() < this.budget : (added < this.minPerLoad && pages < 8);
     try {
       while (!this.done && keepGoing()) {
+        await waitViewer(signal); if (signal.aborted) return;
         const { items, next } = await this.load(this.cursor, signal);
         if (signal.aborted) return;
         if (this.prep) { await this.prep(items, signal); if (signal.aborted) return; }
@@ -624,6 +630,7 @@ const Viewer = {
     this.list = list; this.idx = idx; this.feed = feed;
     this.el.hidden = false; this.el.classList.remove('chrome-off'); this.sheet.hidden = true;
     document.body.classList.add('no-scroll');
+    for (const v of document.querySelectorAll('main video')) v.pause();
     history.pushState({ viewer: 1 }, '', location.href);
     this.build();
     this.tick();
@@ -632,7 +639,11 @@ const Viewer = {
   hide() {
     this.el.hidden = true; document.body.classList.remove('no-scroll');
     put(this.track, ); this.sheet.hidden = true; this.bar.hidden = true;
-    cancelAnimationFrame(this.raf);
+    cancelAnimationFrame(this.raf); clearTimeout(this.sdTimer);
+    for (const v of document.querySelectorAll('main video')) {   // reanudar las miniaturas visibles
+      const r = v.getBoundingClientRect();
+      if (v.src && r.bottom > 0 && r.top < innerHeight) v.play().catch(() => {});
+    }
     if (imagesFeed.needsRefilter && imagesFeed.visible()) imagesFeed.refilter(false);
   },
   go(hash) { this.after = hash; history.back(); },
@@ -640,7 +651,9 @@ const Viewer = {
     const it = this.list[i];
     const s = h('div', { class: 'v-slide' });
     if (!it) return s;
-    if (it.type === 'video') s.append(h('video', { src: media(it.url, 1080, 'video'), autoplay: i === this.idx, muted: true, loop: true, playsinline: true }));
+    if (it.type === 'video') s.append(h('video', {
+      src: media(it.url, 1080, 'video'), 'data-sd': media(it.url, thumbW(), 'video'),
+      preload: i === this.idx ? 'auto' : 'metadata', autoplay: i === this.idx, muted: true, loop: true, playsinline: true }));
     else s.append(h('img', { src: media(it.url, 1600), alt: '', draggable: 'false' }));
     return s;
   },
@@ -658,6 +671,16 @@ const Viewer = {
       cur.onplay = cur.onpause = () => $('.v-play').classList.toggle('paused', cur.paused);
       cur.ontimeupdate = cur.onseeked = cur.onloadedmetadata = () => this.tick();
       cur.onvolumechange = () => this.syncMute();
+      cur.preload = 'auto';
+      // Civitai prepara la versión HD bajo demanda y en vídeos nuevos o largos puede tardar mucho:
+      // si a los 2,5 s no ha empezado, se pasa a la versión de la miniatura, que ya está lista
+      clearTimeout(this.sdTimer);
+      if (cur.dataset.sd && cur.readyState < 2) this.sdTimer = setTimeout(() => {
+        if (cur !== this.cur() || cur.readyState >= 2 || !cur.dataset.sd) return;
+        const t = cur.currentTime; cur.src = cur.dataset.sd; delete cur.dataset.sd;
+        cur.addEventListener('loadedmetadata', () => { if (t) cur.currentTime = t; }, { once: true });
+        cur.play().catch(() => { cur.muted = true; cur.play().catch(() => {}); });
+      }, 2500);
       cur.muted = !S.sound;
       // si el navegador no deja empezar con sonido, se reproduce en silencio solo este vídeo:
       // la preferencia no se toca y el botón muestra el estado real
