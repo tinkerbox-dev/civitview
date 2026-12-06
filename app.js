@@ -618,7 +618,7 @@ async function renderUser(name, tab) {
 const versionCache = new Map();
 const Viewer = {
   el: $('#viewer'), track: $('#viewer .v-track'), sheet: $('#viewer .v-sheet'), count: $('#viewer .v-count'),
-  bar: $('#viewer .v-bar'), list: [], idx: 0, feed: null, after: null, sound: false,
+  bar: $('#viewer .v-bar'), list: [], idx: 0, feed: null, after: null,
   cur() { return this.track.children[1]?.querySelector('video') || null; },
   open(list, idx, feed) {
     this.list = list; this.idx = idx; this.feed = feed;
@@ -644,24 +644,37 @@ const Viewer = {
     else s.append(h('img', { src: media(it.url, 1600), alt: '', draggable: 'false' }));
     return s;
   },
-  build() {
+  // shift: 1 / -1 reutiliza las diapositivas ya cargadas al pasar de una a otra
+  build(shift = 0) {
     this.track.style.transition = 'none';
     this.track.style.transform = 'translateX(-100vw)';
-    put(this.track, this.slide(this.idx - 1), this.slide(this.idx), this.slide(this.idx + 1));
+    if (shift === 1 && this.track.children.length === 3) { this.track.firstElementChild.remove(); this.track.append(this.slide(this.idx + 1)); }
+    else if (shift === -1 && this.track.children.length === 3) { this.track.lastElementChild.remove(); this.track.prepend(this.slide(this.idx - 1)); }
+    else put(this.track, this.slide(this.idx - 1), this.slide(this.idx), this.slide(this.idx + 1));
     const cur = this.cur();
+    for (const v of this.track.querySelectorAll('video')) if (v !== cur) v.pause();
     this.bar.hidden = !cur;
     if (cur) {
-      cur.muted = !this.sound;
       cur.onplay = cur.onpause = () => $('.v-play').classList.toggle('paused', cur.paused);
       cur.ontimeupdate = cur.onseeked = cur.onloadedmetadata = () => this.tick();
-      cur.play().catch(() => { cur.muted = true; this.sound = false; this.syncMute(); cur.play().catch(() => {}); });
+      cur.onvolumechange = () => this.syncMute();
+      cur.muted = !S.sound;
+      // si el navegador no deja empezar con sonido, se reproduce en silencio solo este vídeo:
+      // la preferencia no se toca y el botón muestra el estado real
+      cur.play().catch(() => {
+        cur.muted = true; cur.play().catch(() => {});
+        if (S.sound && !this.warned) { this.warned = true; toast('Toca el altavoz para oír este vídeo'); }
+      });
       this.syncMute();
     }
     this.count.textContent = `${this.idx + 1} / ${this.list.length}${this.feed && !this.feed.done ? '+' : ''}`;
     if (!this.sheet.hidden) this.info();
     if (this.feed && this.idx > this.list.length - 6) this.feed.more();
   },
-  syncMute() { const b = $('.v-mute'); b.classList.toggle('on', this.sound); b.setAttribute('aria-label', this.sound ? 'Silenciar' : 'Activar sonido'); },
+  syncMute() {
+    const v = this.cur(), on = v ? !v.muted : S.sound, b = $('.v-mute');
+    b.classList.toggle('on', on); b.setAttribute('aria-label', on ? 'Silenciar' : 'Activar sonido');
+  },
   tick() {                       // línea de tiempo: actualizar mientras el visor está abierto
     cancelAnimationFrame(this.raf);
     const v = this.cur();
@@ -678,9 +691,13 @@ const Viewer = {
   step(d) {
     const n = this.idx + d;
     if (n < 0 || n >= this.list.length) { this.snap(0); return; }
+    // arrancar el siguiente vídeo ya, dentro del gesto, para que el navegador permita el sonido
+    this.cur()?.pause();
+    const nv = this.track.children[1 + d]?.querySelector('video');
+    if (nv) { nv.muted = !S.sound; nv.play().catch(() => { nv.muted = true; nv.play().catch(() => {}); }); }
     this.track.style.transition = 'transform .22s ease-out';
     this.track.style.transform = `translateX(${-100 - d * 100}vw)`;
-    setTimeout(() => { this.idx = n; this.build(); }, 220);
+    setTimeout(() => { this.idx = n; this.build(d); }, 220);
   },
   snap(dx) {
     this.track.style.transition = 'transform .2s ease-out';
@@ -739,8 +756,11 @@ const Viewer = {
 $('.v-close').addEventListener('click', () => Viewer.close());
 $('.v-play').addEventListener('click', () => { const v = Viewer.cur(); if (v) v.paused ? v.play().catch(() => {}) : v.pause(); });
 $('.v-mute').addEventListener('click', () => {
-  Viewer.sound = !Viewer.sound; Viewer.syncMute();
-  const v = Viewer.cur(); if (v) { v.muted = !Viewer.sound; if (v.paused) v.play().catch(() => {}); }
+  const v = Viewer.cur();
+  S.sound = v ? v.muted : !S.sound;          // el botón cambia lo que se oye ahora y lo recuerda
+  store.set('sound', S.sound);
+  if (v) { v.muted = !S.sound; if (v.paused) v.play().catch(() => {}); }
+  Viewer.syncMute();
 });
 (() => {                         // arrastrar en la línea de tiempo
   const seek = $('.v-seek');
@@ -777,6 +797,7 @@ function showFit() {
   $('.v-fit').setAttribute('aria-label', 'Encuadre: ' + label);
 }
 S.fit = store.get('fit', 'c');
+S.sound = store.get('sound', true);    // sonido activado por defecto
 $('.v-fit').addEventListener('click', () => {
   const i = FITS.findIndex(f => f[0] === S.fit);
   S.fit = FITS[(i + 1) % FITS.length][0]; store.set('fit', S.fit); showFit();
