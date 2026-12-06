@@ -639,7 +639,7 @@ const Viewer = {
   hide() {
     this.el.hidden = true; document.body.classList.remove('no-scroll');
     put(this.track, ); this.sheet.hidden = true; this.bar.hidden = true;
-    cancelAnimationFrame(this.raf); clearTimeout(this.sdTimer);
+    cancelAnimationFrame(this.raf);
     for (const v of document.querySelectorAll('main video')) {   // reanudar las miniaturas visibles
       const r = v.getBoundingClientRect();
       if (v.src && r.bottom > 0 && r.top < innerHeight) v.play().catch(() => {});
@@ -652,7 +652,7 @@ const Viewer = {
     const s = h('div', { class: 'v-slide' });
     if (!it) return s;
     if (it.type === 'video') s.append(h('video', {
-      src: media(it.url, 1080, 'video'), 'data-sd': media(it.url, thumbW(), 'video'),
+      src: media(it.url, thumbW(), 'video'),   // la misma versión que la miniatura: ya está lista y suele estar en caché
       preload: i === this.idx ? 'auto' : 'metadata', autoplay: i === this.idx, muted: true, loop: true, playsinline: true }));
     else s.append(h('img', { src: media(it.url, 1600), alt: '', draggable: 'false' }));
     return s;
@@ -672,15 +672,6 @@ const Viewer = {
       cur.ontimeupdate = cur.onseeked = cur.onloadedmetadata = () => this.tick();
       cur.onvolumechange = () => this.syncMute();
       cur.preload = 'auto';
-      // Civitai prepara la versión HD bajo demanda y en vídeos nuevos o largos puede tardar mucho:
-      // si a los 2,5 s no ha empezado, se pasa a la versión de la miniatura, que ya está lista
-      clearTimeout(this.sdTimer);
-      if (cur.dataset.sd && cur.readyState < 2) this.sdTimer = setTimeout(() => {
-        if (cur !== this.cur() || cur.readyState >= 2 || !cur.dataset.sd) return;
-        const t = cur.currentTime; cur.src = cur.dataset.sd; delete cur.dataset.sd;
-        cur.addEventListener('loadedmetadata', () => { if (t) cur.currentTime = t; }, { once: true });
-        cur.play().catch(() => { cur.muted = true; cur.play().catch(() => {}); });
-      }, 2500);
       cur.muted = !S.sound;
       // si el navegador no deja empezar con sonido, se reproduce en silencio solo este vídeo:
       // la preferencia no se toca y el botón muestra el estado real
