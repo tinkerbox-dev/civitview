@@ -626,6 +626,19 @@ const Viewer = {
   el: $('#viewer'), track: $('#viewer .v-track'), sheet: $('#viewer .v-sheet'), count: $('#viewer .v-count'),
   bar: $('#viewer .v-bar'), list: [], idx: 0, feed: null, after: null,
   cur() { return this.track.children[1]?.querySelector('video') || null; },
+  // zoom con dos dedos: escala y desplazamiento de la imagen o vídeo actual
+  zoom: { s: 1, x: 0, y: 0 },
+  setZoom(s, x, y, smooth = false) {
+    const m = this.track.children[1]?.querySelector('img, video');
+    if (!m) return;
+    // sin pasarse de los bordes: solo se mueve lo que sobresale de la pantalla
+    const mx = Math.max(0, (m.offsetWidth * s - innerWidth) / 2), my = Math.max(0, (m.offsetHeight * s - innerHeight) / 2);
+    x = s > 1 ? Math.min(mx, Math.max(-mx, x)) : 0;
+    y = s > 1 ? Math.min(my, Math.max(-my, y)) : 0;
+    this.zoom = { s, x, y };
+    m.style.transition = smooth ? 'transform .2s ease-out' : 'none';
+    m.style.transform = s === 1 ? '' : `translate(${x}px, ${y}px) scale(${s})`;
+  },
   open(list, idx, feed) {
     this.list = list; this.idx = idx; this.feed = feed;
     this.el.hidden = false; this.el.classList.remove('chrome-off'); this.sheet.hidden = true;
@@ -659,6 +672,8 @@ const Viewer = {
   },
   // shift: 1 / -1 reutiliza las diapositivas ya cargadas al pasar de una a otra
   build(shift = 0) {
+    this.zoom = { s: 1, x: 0, y: 0 };
+    for (const m of this.track.querySelectorAll('img, video')) m.style.transform = '';
     this.track.style.transition = 'none';
     this.track.style.transform = 'translateX(-100vw)';
     if (shift === 1 && this.track.children.length === 3) { this.track.firstElementChild.remove(); this.track.append(this.slide(this.idx + 1)); }
@@ -815,6 +830,7 @@ S.sound = store.get('sound', true);    // sonido activado por defecto
 $('.v-fit').addEventListener('click', () => {
   const i = FITS.findIndex(f => f[0] === S.fit);
   S.fit = FITS[(i + 1) % FITS.length][0]; store.set('fit', S.fit); showFit();
+  Viewer.setZoom(1, 0, 0);
 });
 showFit();
 $('.v-info-btn').addEventListener('click', () => { if (Viewer.sheet.hidden) Viewer.info(); else Viewer.sheet.hidden = true; });
@@ -823,18 +839,67 @@ $('.v-info-btn').addEventListener('click', () => { if (Viewer.sheet.hidden) View
 (() => {
   let x0 = 0, y0 = 0, dx = 0, dy = 0, t0 = 0, active = false, axis = null;
   const el = Viewer.el;
+  const pts = new Map();          // dedos en pantalla
+  let pinch = null, pan = null, lastTap = 0;
+  const startPinch = () => {
+    const [a, b] = [...pts.values()];
+    pinch = { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2, ...Viewer.zoom };
+  };
+  const startPan = () => { const [p] = pts.values(); pan = { px: p.x, py: p.y, moved: false, ...Viewer.zoom }; };
   el.addEventListener('pointerdown', e => {
+    if (e.isPrimary) { pts.clear(); pinch = pan = null; }
     if (e.target.closest('.v-sheet, .v-top, .v-bar')) return;
+    if (pts.size >= 2) return;
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pts.size === 2) {          // segundo dedo: deja de ser un deslizamiento
+      if (active && axis) { Viewer.el.style.background = ''; Viewer.track.style.transition = 'transform .2s'; Viewer.track.style.transform = 'translateX(-100vw)'; }
+      active = false; pan = null; startPinch(); return;
+    }
+    if (Viewer.zoom.s > 1) { startPan(); return; }   // con zoom, un dedo mueve la imagen
     active = true; axis = null; x0 = e.clientX; y0 = e.clientY; dx = dy = 0; t0 = Date.now();
   });
   el.addEventListener('pointermove', e => {
+    const p = pts.get(e.pointerId);
+    if (p) { p.x = e.clientX; p.y = e.clientY; }
+    if (pinch && p) {
+      const [a, b] = [...pts.values()];
+      const s = Math.min(6, Math.max(1, pinch.s * Math.hypot(a.x - b.x, a.y - b.y) / pinch.d));
+      // el punto que hay entre los dedos se queda entre los dedos
+      const k = s / pinch.s, cx = innerWidth / 2, cy = innerHeight / 2;
+      Viewer.setZoom(s, (a.x + b.x) / 2 - cx - (pinch.mx - cx - pinch.x) * k, (a.y + b.y) / 2 - cy - (pinch.my - cy - pinch.y) * k);
+      return;
+    }
+    if (pan && p) {
+      const mx = p.x - pan.px, my = p.y - pan.py;
+      if (Math.hypot(mx, my) > 10) pan.moved = true;
+      if (pan.moved) Viewer.setZoom(pan.s, pan.x + mx, pan.y + my);
+      return;
+    }
     if (!active) return;
     dx = e.clientX - x0; dy = e.clientY - y0;
     if (!axis && Math.hypot(dx, dy) > 10) axis = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y';
     if (axis === 'x') { Viewer.track.style.transition = 'none'; Viewer.track.style.transform = `translateX(calc(-100vw + ${dx}px))`; }
     if (axis === 'y' && dy > 0) { Viewer.track.style.transition = 'none'; Viewer.track.style.transform = `translate(-100vw, ${dy}px)`; Viewer.el.style.background = `rgba(0,0,0,${Math.max(0.3, 1 - dy / 400)})`; }
   });
-  const end = () => {
+  const end = e => {
+    if (!pts.delete(e.pointerId)) return;
+    if (pinch) {
+      pinch = null;
+      if (Viewer.zoom.s < 1.05) Viewer.setZoom(1, 0, 0, true);
+      else { startPan(); pan.moved = true; }        // el dedo que queda sigue moviendo
+      return;
+    }
+    if (pan) {
+      const tap = !pan.moved && e.type === 'pointerup';
+      pan = null;
+      if (tap) {
+        if (Date.now() - lastTap < 300) { lastTap = 0; Viewer.setZoom(1, 0, 0, true); }   // doble toque: quitar zoom
+        else lastTap = Date.now();
+        if (!Viewer.sheet.hidden) Viewer.sheet.hidden = true;
+        else Viewer.el.classList.toggle('chrome-off');
+      }
+      return;
+    }
     if (!active) return;
     active = false;
     Viewer.el.style.background = '';
@@ -924,6 +989,6 @@ colsBtn.addEventListener('click', () => {
   relayoutAll();
 });
 showCols();
-addEventListener('resize', () => { if (colCount() !== lastCols) relayoutAll(); });
+addEventListener('resize', () => { if (viewerOpen()) Viewer.setZoom(1, 0, 0); if (colCount() !== lastCols) relayoutAll(); });
 
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});

@@ -183,7 +183,7 @@ details.desc .body img { max-width: 100%; height: auto; border-radius: 8px; }
 .v-fit svg { width: 16px; height: 16px; }
 /* encuadre: bandas (por defecto), llenar ancho (corta arriba/abajo), llenar alto (corta los lados) */
 .v-slide { position: relative; }
-#viewer:not([data-fit="c"]) .v-slide img, #viewer:not([data-fit="c"]) .v-slide video { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); }
+#viewer:not([data-fit="c"]) .v-slide img, #viewer:not([data-fit="c"]) .v-slide video { position: absolute; inset: -9999px; margin: auto; }   /* centrado sin transform: el transform es del zoom */
 #viewer[data-fit="w"] .v-slide img, #viewer[data-fit="w"] .v-slide video { width: 100%; height: auto; max-width: none; max-height: none; }
 #viewer[data-fit="h"] .v-slide img, #viewer[data-fit="h"] .v-slide video { height: 100%; width: auto; max-width: none; max-height: none; }
 .v-sheet {
